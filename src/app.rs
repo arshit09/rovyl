@@ -78,6 +78,9 @@ struct FrameInputs {
 pub struct App {
     hwnd: HWND,
     gpu: Gpu,
+    /// The device is lost and making a new one failed; not to be tried again before this. See
+    /// [`App::recover_gpu`].
+    gpu_retry_at: Option<Instant>,
     /// What the loop sleeps on between frames. See [`FrameClock`].
     clock: FrameClock,
     overlay: overlay::Overlay,
@@ -257,6 +260,7 @@ impl App {
         let mut app = Self {
             hwnd,
             gpu,
+            gpu_retry_at: None,
             clock: FrameClock::new(),
             overlay: overlay_window,
             glyphs: GlyphCache::new(),
@@ -553,6 +557,12 @@ impl App {
     /// Open the wheel inside workspace `into` — a workspace's own shortcut — or, for `None`, on
     /// the level the configuration opens on.
     fn open_wheel_on(&mut self, source: TriggerSource, into: Option<usize>) {
+        // A device lost while the wheel was down, to a sleep or a driver reset, is found here,
+        // before the open draws on it. Without a device there is no wheel to show, and an open
+        // anyway would be an invisible wheel swallowing the clicks on this monitor.
+        if !self.recover_gpu() {
+            return;
+        }
         // A launch's pictures that are still up — a reopen inside the teardown's grace — come down
         // before this open draws anything. The window is hidden, so nobody sees them go.
         self.drop_echo_layers();
@@ -1369,6 +1379,9 @@ impl App {
     }
 
     fn open_settings(&mut self) {
+        if !self.recover_gpu() {
+            return;
+        }
         if self.settings.is_none() {
             let scale = monitor::primary().scale();
             match settings::SettingsWindow::create(&self.gpu, scale) {
@@ -2056,6 +2069,9 @@ impl App {
     // ── The failure card ────────────────────────────────────────────────────
 
     fn show_fault(&mut self, fault: crate::ui::fault::Fault) {
+        if !self.recover_gpu() {
+            return;
+        }
         if self.card.is_none() {
             match crate::win::card::Card::create(&self.gpu) {
                 Ok(card) => self.card = Some(card),
@@ -2214,6 +2230,76 @@ impl App {
     }
 
     // ── Frames ──────────────────────────────────────────────────────────────
+
+    /// Rebuild everything drawn with the GPU device, if the device has been lost. `false` while
+    /// it is lost and could not be made again.
+    ///
+    /// **The bug this exists for.** The PC slept, the device was gone when it woke, and nothing
+    /// noticed: every draw failed without a word. The trigger then opened a wheel nobody could
+    /// see. Its hover notes played and an aimed launch launched, because input and sound never
+    /// touch the GPU; only the picture was gone, until a restart. The settings panel refused to
+    /// open in the same state.
+    ///
+    /// Everything made on the device goes with it: the three windows' surfaces, and the bitmaps
+    /// and geometries the caches hold. The windows are made again rather than given new surfaces,
+    /// because a window keeps one composition target for life and its old one belongs to a
+    /// device that has gone. The new device and wheel window are made first: if either cannot be,
+    /// nothing is torn down, and it is tried again a second later rather than on every message.
+    fn recover_gpu(&mut self) -> bool {
+        let Some(reason) = self.gpu.lost() else {
+            return true;
+        };
+        if self.gpu_retry_at.is_some_and(|at| Instant::now() < at) {
+            return false;
+        }
+        let rebuilt = Gpu::create().and_then(|gpu| {
+            let window = overlay::Overlay::create(&gpu, self.overlay.bounds())?;
+            Ok((gpu, window))
+        });
+        let (gpu, window) = match rebuilt {
+            Ok(rebuilt) => rebuilt,
+            Err(error) => {
+                self.gpu_retry_at = Some(Instant::now() + std::time::Duration::from_secs(1));
+                config::store::log_line(&format!(
+                    "gpu: the device was lost ({reason}) and could not be made again ({error})"
+                ));
+                return false;
+            }
+        };
+        self.gpu_retry_at = None;
+        config::store::log_line(&format!("gpu: the device was lost ({reason}); drawing on a new one"));
+
+        // Dismissed on the device that made them, before it goes.
+        self.drop_echo_layers();
+        // It was the lost device that refused, not the compositor.
+        self.echo_compose_off = false;
+        // Each window is destroyed as it is dropped.
+        let settings_open = self.settings.take().is_some_and(|window| window.visible());
+        self.card = None;
+        let fault = self.fault.take();
+
+        overlay::set_app_window(&window, self.hwnd);
+        self.overlay = window;
+        self.gpu = gpu;
+        self.glyphs.clear();
+        self.shadows.clear();
+        self.icons.clear();
+
+        if settings_open {
+            self.open_settings();
+        }
+        if let Some((fault, _)) = fault {
+            self.show_fault(fault);
+        }
+        if self.wheel.open {
+            // This open was drawn into the window that has just gone. It ends here, and anything
+            // it confirmed still launches; the next trigger opens on the new window.
+            self.finish_close();
+        } else {
+            self.overlay.release_buffers();
+        }
+        true
+    }
 
     fn render(&mut self) {
         let (width, height) = self.overlay.size();
@@ -2675,6 +2761,15 @@ impl App {
                 }
             }
             self.sync_hold_timer();
+
+            // A device lost while something is on screen, to a driver reset, is found before that
+            // something draws again. When nothing is, the next open finds it instead.
+            if self.wheel.open
+                || self.fault.is_some()
+                || self.settings.as_ref().is_some_and(|window| window.visible())
+            {
+                self.recover_gpu();
+            }
 
             // The settings window draws on demand rather than every iteration: it is an ordinary
             // window and most frames have nothing new in them.

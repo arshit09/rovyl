@@ -93,16 +93,22 @@ pub struct State {
 
 
 impl Drop for SettingsWindow {
-    /// Hand the drop target back.
+    /// Hand the drop target back, then the window.
     ///
-    /// In practice this window outlives everything — it is HIDDEN between openings, never
-    /// destroyed — so this runs only as the process winds down, if at all. It is here because the
-    /// registration is owned by this struct and an owner that never gives its handle back is one
-    /// nobody can safely reuse: the day this window is created twice, the second `RegisterDragDrop`
-    /// would fail with `DRAGDROP_E_ALREADYREGISTERED` and the feature would be silently gone.
+    /// The window is HIDDEN between openings, not destroyed, so this runs only when the GPU device
+    /// is lost and the panel is rebuilt on a new one, or as the process winds down. The drop
+    /// target is revoked first because the registration is owned by this struct: if the next
+    /// window found it still held, its `RegisterDragDrop` would fail with
+    /// `DRAGDROP_E_ALREADYREGISTERED` and the feature would be silently gone.
+    ///
+    /// The window procedure still has `state` while the window is destroyed: fields are dropped
+    /// after this body, not before.
     fn drop(&mut self) {
         if self.drag.is_some() {
             crate::win::drop::revoke(self.hwnd);
+        }
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
         }
     }
 }

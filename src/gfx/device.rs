@@ -127,6 +127,16 @@ impl Gpu {
             dcomp,
         })
     }
+
+    /// Why the device is gone, if it is.
+    ///
+    /// A device is lost to a driver reset, a driver update, and on some machines a sleep and wake.
+    /// Nothing announces it: every draw on it after that fails quietly, and a window drawn with it
+    /// shows nothing while everything else carries on. So it is asked, before anything is drawn
+    /// that someone is waiting to see. The question is a flag read, cheap enough to ask per frame.
+    pub fn lost(&self) -> Option<windows::core::Error> {
+        unsafe { self.d3d.GetDeviceRemovedReason() }.err()
+    }
 }
 
 fn create_d3d_device() -> Result<ID3D11Device> {
@@ -571,10 +581,10 @@ impl<'a> FrameTarget<'a> {
 impl Drop for FrameTarget<'_> {
     fn drop(&mut self) {
         unsafe {
-            // `EndDraw` reports device loss, which is handled by the caller re-creating the `Gpu`
-            // on the next frame — there is nothing useful to do about it inside a destructor, and
-            // a panic here would take the process down over a driver reset the user would not
-            // otherwise have noticed.
+            // `EndDraw` reports device loss, and it is not acted on here: the app asks
+            // `Gpu::lost` before it draws and rebuilds from there. There is nothing useful to do
+            // about it inside a destructor, and a panic here would take the process down over a
+            // driver reset the user would not otherwise have noticed.
             let _ = self.gpu.d2d.EndDraw(None, None);
             self.gpu.d2d.SetTarget(None);
         }

@@ -28,7 +28,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetWindowLongPtrW, LoadCursorW, RegisterClassExW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW, RegisterClassExW,
     ShowWindowAsync,
     SetWindowLongPtrW, SetWindowPos, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
     HICON, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA,
@@ -260,6 +260,17 @@ impl Overlay {
                     | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
                     | SWP_NOACTIVATE,
             );
+        }
+    }
+}
+
+impl Drop for Overlay {
+    /// The window goes with its surface. That happens when the GPU device is lost: the surface
+    /// belongs to the lost device, and a window is bound to one composition target for life, so a
+    /// fresh window is the way to a fresh surface.
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
         }
     }
 }
