@@ -159,6 +159,9 @@ fn row_full(
             hovered: false,
         };
     }
+    if f.filtering() {
+        f.filter_hits += 1;
+    }
     // The first row of a group to get this far is what makes the heading real.
     //
     // It brings its own air with it. On a normal page the space above a group comes from the

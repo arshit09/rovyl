@@ -494,6 +494,12 @@ fn scroll_and_furniture(
 /// what the settings are called that could fall out of step with the rows themselves, and a row
 /// added to Advanced next year is searchable the day it is written.
 ///
+/// A row answers to its page's name and its group's as well as its own words, and the rows a page
+/// keeps behind a switch that is off are run too: the results are every setting there is, not
+/// only the ones the current configuration happens to be showing. Turning the System dock off
+/// does not make its clock switch stop existing, and a search that could not find it would say it
+/// had.
+///
 /// Workspaces is not among them, bar its one row. Its page is a grid of pictures rather than a list
 /// of sentences, and a workspace is not a setting — searching for one is what the nav is for. What
 /// the wheel opens on IS a setting, so `opening` is run with the rest.
@@ -505,20 +511,42 @@ fn results(
     version: &str,
     term: &str,
 ) {
-    page_head(f, "Results", &format!("Settings matching \u{201c}{term}\u{201d}."));
+    // The head is drawn last, over the room kept for it here: its sentence says how many rows
+    // matched, and that is only known once every page has been run.
+    let head_top = f.y;
+    f.y += page_head_height(f);
 
     let before = f.y;
+    let language = config.language.clone();
     f.filter = Some(term.to_string());
+    f.filter_hits = 0;
+    f.filter_page = Section::Activation.label(&language).to_string();
     activation(f, state, config, request);
+    f.filter_page = Section::Sound.label(&language).to_string();
     sound(f, state, config, request);
+    f.filter_page = Section::Advanced.label(&language).to_string();
     advanced(f, state, config, request);
+    f.filter_page = Section::Appearance.label(&language).to_string();
     appearance(f, state, config);
+    f.filter_page = Section::General.label(&language).to_string();
     general(f, state, config, request, version);
+    f.filter_page = Section::Workspaces.label(&language).to_string();
     opening(f, config);
     f.filter = None;
+    f.filter_page.clear();
     // A heading whose rows were all filtered out never got drawn. Dropped rather than flushed:
     // it would otherwise appear at the bottom of the results with nothing under it.
     let _ = f.take_group();
+
+    let after = f.y;
+    f.y = head_top;
+    let caption = match f.filter_hits {
+        0 => format!("Settings matching \u{201c}{term}\u{201d}."),
+        1 => format!("1 setting matches \u{201c}{term}\u{201d}."),
+        n => format!("{n} settings match \u{201c}{term}\u{201d}."),
+    };
+    page_head(f, "Results", &caption);
+    f.y = after;
 
     if f.y <= before {
         let style = w::body_style(f.scale, f.rtl);
@@ -545,7 +573,7 @@ fn page_head(f: &mut Frame, title: &str, caption: &str) {
     // it, rather than the height DirectWrite measures. Everything below a page head is positioned
     // off its total, so a font whose metrics differ by a pixel would otherwise move the whole page.
     let title_style = w::page_title_style(f.scale, f.rtl);
-    let title_h = f.px(21.0 * 1.15);
+    let title_h = f.px(PAGE_TITLE_H);
     let (_, title_ink) = f.p.measure(title, &title_style);
     f.p.text(
         title,
@@ -556,7 +584,7 @@ fn page_head(f: &mut Frame, title: &str, caption: &str) {
     f.y += title_h + f.px(4.0);
 
     let caption_style = w::page_caption_style(f.scale, f.rtl);
-    let caption_h = f.px(12.5 * 1.45);
+    let caption_h = f.px(PAGE_CAPTION_H);
     let (_, caption_ink) = f.p.measure(caption, &caption_style);
     f.p.text(
         caption,
@@ -565,6 +593,14 @@ fn page_head(f: &mut Frame, title: &str, caption: &str) {
         f.theme.text_2,
     );
     f.y += caption_h + f.px(20.0);
+}
+
+const PAGE_TITLE_H: f32 = 21.0 * 1.15;
+const PAGE_CAPTION_H: f32 = 12.5 * 1.45;
+
+/// How much of the column `page_head` takes, for a page that has to draw its head afterwards.
+fn page_head_height(f: &Frame) -> f32 {
+    f.px(PAGE_TITLE_H + 4.0 + PAGE_CAPTION_H + 20.0)
 }
 
 fn titlebar(f: &mut Frame, bar: Rect, state: &mut SettingsUi) {
@@ -1105,7 +1141,8 @@ fn activation(f: &mut Frame, state: &mut SettingsUi, config: &mut UiConfig, requ
         f.mark_dirty();
     }
 
-    if keyboard_on {
+    // The results list it even with the switch off: see `results`.
+    if keyboard_on || f.filtering() {
         let recording = state.recording == Some(Recording::Shortcut);
         let description = if recording {
             "Press a combination. Escape cancels.".to_string()
@@ -1216,7 +1253,7 @@ fn activation(f: &mut Frame, state: &mut SettingsUi, config: &mut UiConfig, requ
         f.mark_dirty();
     }
 
-    if mouse_on {
+    if mouse_on || f.filtering() {
         let recording = state.recording == Some(Recording::MouseButton);
         let r = w::row(
             f,
@@ -1343,7 +1380,8 @@ fn sound(f: &mut Frame, state: &mut SettingsUi, config: &mut UiConfig, request: 
         config.radial_sounds = Some(!sounds_on);
         f.mark_dirty();
     }
-    if !sounds_on {
+    // The rows under the switch are still settings while it is off, and a search lists them.
+    if !sounds_on && !f.filtering() {
         return;
     }
 
@@ -1364,7 +1402,7 @@ fn sound(f: &mut Frame, state: &mut SettingsUi, config: &mut UiConfig, request: 
         config.radial_open_sound = Some(!open_on);
         f.mark_dirty();
     }
-    if open_on {
+    if open_on || f.filtering() {
         let current = config
             .radial_open_sound_id
             .clone()
@@ -1395,7 +1433,7 @@ fn sound(f: &mut Frame, state: &mut SettingsUi, config: &mut UiConfig, request: 
         config.radial_hover_sound = Some(!hover_on);
         f.mark_dirty();
     }
-    if hover_on {
+    if hover_on || f.filtering() {
         let current = config
             .radial_hover_sound_id
             .clone()
@@ -1533,7 +1571,7 @@ fn appearance(f: &mut Frame, state: &mut SettingsUi, config: &mut UiConfig) {
         f.mark_dirty();
     }
 
-    if !by_pointer {
+    if !by_pointer || f.filtering() {
         let on = config.radial_area_wedges == Some(true);
         let r = w::row(
             f,
@@ -1688,7 +1726,7 @@ fn docks(f: &mut Frame, state: &mut SettingsUi, config: &mut UiConfig) {
         config.shortcut_dock = Some(dock.clone());
         f.mark_dirty();
     }
-    if dock.enabled {
+    if dock.enabled || f.filtering() {
         // The list itself, on a page of its own. Inline it would push the rest of Appearance down
         // and fight it for the same space, which is what the original moved away from.
         let count = dock.items.len();
@@ -1703,6 +1741,15 @@ fn docks(f: &mut Frame, state: &mut SettingsUi, config: &mut UiConfig) {
             state.editing_dock = true;
             state.add_mode = None;
             state.editing_item = None;
+            // The editor is a sheet over Appearance, so pressing this from the results goes there:
+            // left on the results page, the press would open a dialog nobody could see.
+            if f.filtering() {
+                state.go(Section::Appearance);
+                state.search.clear();
+                if f.ui.is_focused("search") {
+                    f.ui.blur();
+                }
+            }
         }
 
         let r = w::row(
@@ -1783,7 +1830,7 @@ fn docks(f: &mut Frame, state: &mut SettingsUi, config: &mut UiConfig) {
         config.status_dock = Some(status.clone());
         f.mark_dirty();
     }
-    if status.enabled {
+    if status.enabled || f.filtering() {
         let r = w::row(
             f,
             "Where it sits",
@@ -1941,7 +1988,7 @@ fn advanced(f: &mut Frame, state: &mut SettingsUi, config: &mut UiConfig, reques
         config.game_mode.enabled = !config.game_mode.enabled;
         f.mark_dirty();
     }
-    if config.game_mode.enabled {
+    if config.game_mode.enabled || f.filtering() {
         let r = w::row(f, "Scope", "All fullscreen apps or only a selected list.", 150.0);
         let current = match config.game_mode.mode {
             GameModeScope::All => "all",
@@ -1963,7 +2010,7 @@ fn advanced(f: &mut Frame, state: &mut SettingsUi, config: &mut UiConfig, reques
             f.mark_dirty();
         }
 
-        if matches!(config.game_mode.mode, GameModeScope::List) {
+        if matches!(config.game_mode.mode, GameModeScope::List) || f.filtering() {
             let r = w::row(
                 f,
                 "Detect games automatically",
@@ -2012,7 +2059,7 @@ fn advanced(f: &mut Frame, state: &mut SettingsUi, config: &mut UiConfig, reques
         });
         f.mark_dirty();
     }
-    if dwell_on {
+    if dwell_on || f.filtering() {
         let r = w::row(
             f,
             "Direction sensitivity",
@@ -2085,7 +2132,7 @@ fn advanced(f: &mut Frame, state: &mut SettingsUi, config: &mut UiConfig, reques
         config.radial_workspace_peek = Some(!peek_on);
         f.mark_dirty();
     }
-    if peek_on && !direction {
+    if (peek_on && !direction) || f.filtering() {
         let r = w::row(
             f,
             "Where the shortcuts appear",
@@ -2154,7 +2201,7 @@ fn advanced(f: &mut Frame, state: &mut SettingsUi, config: &mut UiConfig, reques
         config.radial_number_launch = Some(!numbers_on);
         f.mark_dirty();
     }
-    if numbers_on {
+    if numbers_on || f.filtering() {
         let on = config.radial_number_labels != Some(false);
         let r = w::row(
             f,
@@ -2202,7 +2249,7 @@ fn advanced(f: &mut Frame, state: &mut SettingsUi, config: &mut UiConfig, reques
         config.show_settings_corner = Some(!gear_on);
         f.mark_dirty();
     }
-    if gear_on {
+    if gear_on || f.filtering() {
         let r = w::row(
             f,
             "Which corner",

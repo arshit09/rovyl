@@ -426,6 +426,15 @@ pub struct Frame<'a, 'p> {
     /// not drawn and takes no height — so the results page is the ordinary pages, run in order,
     /// with most of them having nothing to say.
     pub filter: Option<String>,
+    /// The page whose rows are being run for the results, by its name in the nav.
+    ///
+    /// Part of what a row answers to: "sound" lists everything on the Sound page, not only the
+    /// one row that happens to say the word.
+    pub filter_page: String,
+    /// The group the rows being run belong to, for the same reason as `filter_page`.
+    filter_group: String,
+    /// How many rows the filter let through, so the results can say how many there are.
+    pub filter_hits: usize,
     /// A group heading waiting to find out whether anything under it survived the filter.
     pending_group: Option<String>,
     /// The viewport the pass being drawn is clipped to, if any.
@@ -473,6 +482,9 @@ impl<'a, 'p> Frame<'a, 'p> {
             outcome: Outcome::default(),
             blocked: false,
             filter: None,
+            filter_page: String::new(),
+            filter_group: String::new(),
+            filter_hits: 0,
             pending_group: None,
             clip: None,
             modal: false,
@@ -492,20 +504,27 @@ impl<'a, 'p> Frame<'a, 'p> {
         let Some(term) = self.filter.as_deref() else {
             return true;
         };
-        if term.is_empty() {
-            return true;
-        }
-        title.to_lowercase().contains(term) || description.to_lowercase().contains(term)
+        search_hit(term, &[title, description, &self.filter_group, &self.filter_page])
     }
 
     /// Hold a group heading back until something under it is drawn.
     pub fn defer_group(&mut self, title: &str) {
+        self.filter_group = title.to_string();
         self.pending_group = Some(title.to_string());
     }
 
     /// The heading being held back, if any — taken, so it is drawn once.
+    ///
+    /// Named with its page as well. The results run every page in one column, and two pages
+    /// both have a "Position" — a heading that does not say whose would leave the reader to
+    /// guess which of the two a row is about to change.
     pub fn take_group(&mut self) -> Option<String> {
-        self.pending_group.take()
+        let group = self.pending_group.take()?;
+        Some(match (self.filter_page.is_empty(), group.is_empty()) {
+            (true, _) => group,
+            (false, true) => self.filter_page.clone(),
+            (false, false) => format!("{} \u{00B7} {}", self.filter_page, group),
+        })
     }
 
     /// Somewhere nothing can be seen.
@@ -653,9 +672,32 @@ impl<'a, 'p> Frame<'a, 'p> {
     }
 }
 
+/// Whether every word of a search term turns up somewhere in `fields`.
+///
+/// Word by word, and in any field, so "dock size" finds the dock's Icon size: the words a person
+/// types come from the setting's name, its sentence and the heading it sits under, in whatever
+/// order they remember them. One unbroken string would only find the rows that happen to say them
+/// in that order, next to each other.
+pub fn search_hit(term: &str, fields: &[&str]) -> bool {
+    let haystack = fields.join("\n").to_lowercase();
+    term.split_whitespace()
+        .all(|word| haystack.contains(&word.to_lowercase()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_hit_wants_every_word_in_any_field_and_order() {
+        let fields = ["Icon size", "How big each icon is drawn.", "Shortcut dock", "Appearance"];
+        assert!(search_hit("dock size", &fields));
+        assert!(search_hit("SIZE  Dock", &fields));
+        assert!(search_hit("appearance", &fields));
+        assert!(!search_hit("dock volume", &fields));
+        // Nothing typed is not a question, so everything answers it.
+        assert!(search_hit("   ", &fields));
+    }
 
     #[test]
     fn end_frame_keeps_held_state_and_drops_edges() {
