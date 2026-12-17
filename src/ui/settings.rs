@@ -1008,57 +1008,52 @@ fn general(
         f.mark_dirty();
     }
 
-    // One row, derived from where the updater is — never a "Check" sitting beside an update that
-    // is already downloaded. While something is under way the row is information, not a button;
-    // once an installer is ready, the only thing left to choose is when to restart.
-    let (title, description, label, enabled) = match state.update_state.as_ref() {
-        None => (
-            "Check for updates".to_string(),
-            format!("You are on {version}."),
-            "Check".to_string(),
-            true,
-        ),
+    let r = w::row(f, "GitHub", "Source code, releases, and issues.", 90.0);
+    if w::button(f, "github", r.control, "Open", ButtonKind::Normal, true) {
+        request.open_url = Some("https://github.com/arshit09/rovyl".into());
+    }
+
+    // The version and the update check share one row: the number is what a check is measured
+    // against. The line under it follows the updater — never a "Check" beside an update that is
+    // already downloaded. While something is under way the button is disabled; once an installer
+    // is ready, the only thing left to choose is when to restart.
+    let (description, label, enabled) = match state.update_state.as_ref() {
+        None => (version.to_string(), "Check for updates".to_string(), true),
         Some(UpdateState::Checking) => (
-            "Check for updates".to_string(),
-            "Asking the release feed\u{2026}".to_string(),
+            format!("{version} \u{00B7} Checking for updates\u{2026}"),
             "Checking".to_string(),
             false,
         ),
         Some(UpdateState::UpToDate) => (
+            format!("You're already using the latest version, {version}."),
             "Check for updates".to_string(),
-            format!("{version} is the newest there is."),
-            "Check again".to_string(),
             true,
         ),
         Some(UpdateState::Downloading { version: found, percent }) => (
-            format!("Downloading {found}"),
             match percent {
-                Some(percent) => format!("{percent}% done. Rovyl installs the update the next time it starts."),
-                None => "Rovyl installs the update the next time it starts.".to_string(),
+                Some(percent) => format!("Downloading {found}: {percent}% done. Rovyl installs it the next time it starts."),
+                None => format!("Downloading {found}. Rovyl installs it the next time it starts."),
             },
             "Downloading".to_string(),
             false,
         ),
         Some(UpdateState::Ready { version: found }) => (
-            format!("Version {found} is ready"),
-            "Downloaded and verified. Rovyl installs the update the next time it starts.".to_string(),
+            format!("{found} is downloaded and verified. Rovyl installs it the next time it starts."),
             "Restart now".to_string(),
             true,
         ),
         Some(UpdateState::Unreachable) => (
-            "Check for updates".to_string(),
-            "Could not reach the release feed.".to_string(),
+            format!("{version} \u{00B7} Could not reach the release feed."),
             "Try again".to_string(),
             true,
         ),
         Some(UpdateState::Failed { version: found }) => (
-            "Check for updates".to_string(),
-            format!("{found} could not be downloaded."),
+            format!("{version} \u{00B7} {found} could not be downloaded."),
             "Try again".to_string(),
             true,
         ),
     };
-    let r = w::row(f, &title, &description, 130.0);
+    let r = w::row(f, "Version", &description, 150.0);
     let ready = matches!(state.update_state, Some(UpdateState::Ready { .. }));
     if w::button(
         f,
@@ -1075,26 +1070,6 @@ fn general(
             request.check_updates = true;
         }
     }
-
-    let r = w::row(f, "GitHub", "Source code, releases, and issues.", 90.0);
-    if w::button(f, "github", r.control, "Open", ButtonKind::Normal, true) {
-        request.open_url = Some("https://github.com/arshit09/rovyl".into());
-    }
-
-    let r = w::row(f, "Version", "The build you are running.", 120.0);
-    let style = w::value_style(f.scale, f.rtl);
-    let (_, th) = f.p.measure(version, &style);
-    f.p.text(
-        version,
-        Rect::new(
-            r.control.left,
-            r.control.center().1 - th / 2.0,
-            r.control.right,
-            r.control.bottom,
-        ),
-        &Style::new(Family::Ui, 11.5 * f.scale, 500, Align::Trailing),
-        f.theme.text_2,
-    );
 }
 
 // ─── Activation ─────────────────────────────────────────────────────────────

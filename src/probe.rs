@@ -721,10 +721,13 @@ pub fn run_settings(args: &[String]) {
         state.confirming = Some(key.clone());
     }
 
-    // `--update downloading|ready|failed` puts the updates row in that state. Each is minutes of a
-    // real release away otherwise, and the row's wording changes with every one of them.
+    // `--update checking|current|downloading|ready|unreachable|failed` puts the updates row in that
+    // state. Each is minutes of a real release away otherwise, and the row's wording changes with
+    // every one of them.
     state.update_state = match flag("--update").map(String::as_str) {
         Some("checking") => Some(crate::ui::settings::UpdateState::Checking),
+        Some("current") => Some(crate::ui::settings::UpdateState::UpToDate),
+        Some("unreachable") => Some(crate::ui::settings::UpdateState::Unreachable),
         Some("downloading") => Some(crate::ui::settings::UpdateState::Downloading {
             version: "2.3.0".into(),
             percent: Some(42),
