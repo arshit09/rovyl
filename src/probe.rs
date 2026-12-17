@@ -937,6 +937,50 @@ pub fn run_settings(args: &[String]) {
                 state.add_mode,
             );
         }
+        // `--keys` presses keys into whatever the clicks above left focused, one frame a step.
+        // Steps are separated by `,`; each is a key name or a hex virtual-key code with optional
+        // `ctrl+` / `shift+` in front (`ctrl+back`, `shift+left`, `ctrl+a`), or `"text` to type
+        // text. It is how the text fields' editing keys are checked without a keyboard.
+        if let Some(steps) = flag("--keys") {
+            let pointer = clicks.last().copied().unwrap_or((-100.0, -100.0));
+            for step in steps.split(',') {
+                let mut input = crate::ui::Input { pointer, ..Default::default() };
+                if let Some(text) = step.strip_prefix('"') {
+                    input.typed = text.to_string();
+                } else {
+                    let mut name = step.trim().to_ascii_lowercase();
+                    loop {
+                        if let Some(rest) = name.strip_prefix("ctrl+") {
+                            input.ctrl = true;
+                            name = rest.to_string();
+                        } else if let Some(rest) = name.strip_prefix("shift+") {
+                            input.shift = true;
+                            name = rest.to_string();
+                        } else {
+                            break;
+                        }
+                    }
+                    let vk = match name.as_str() {
+                        "back" => 0x08,
+                        "enter" => 0x0D,
+                        "esc" => 0x1B,
+                        "end" => 0x23,
+                        "home" => 0x24,
+                        "left" => 0x25,
+                        "right" => 0x27,
+                        "ins" => 0x2D,
+                        "del" => 0x2E,
+                        one if one.len() == 1 => one.to_ascii_uppercase().as_bytes()[0] as u16,
+                        hex => u16::from_str_radix(hex.trim_start_matches("0x"), 16).unwrap_or(0),
+                    };
+                    input.keys.push(vk);
+                }
+                let mut frame =
+                    crate::ui::Frame::new(&painter, &mut ui, &input, theme, 1.0, bounds).with_icons(&icons);
+                let _ = crate::ui::settings::draw(&mut frame, &mut state, &mut config, "1.19.0");
+                println!("keys {step}: search {:?}", state.search);
+            }
+        }
         {
             // `--card` draws the launch-failure card instead of the panel, centred in the same
             // target. It is the one surface that appears only when something has gone wrong,

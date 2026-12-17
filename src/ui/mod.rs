@@ -20,6 +20,7 @@
 pub mod code;
 pub mod fault;
 pub mod firstrun;
+pub mod line;
 pub mod preview;
 pub mod settings;
 pub mod setup;
@@ -160,7 +161,7 @@ pub struct Ui {
     /// nineteen call sites pass a bool and none of them know that anything moves.
     toggles: Vec<(String, Tween, Tween, Tween)>,
     /// Text being edited, so a field can hold a value the config has not accepted yet.
-    editing: Option<(String, String, usize)>,
+    editing: Option<(String, line::LineEdit)>,
     /// A transient message, and when it was shown.
     toast: Option<(String, std::time::Instant)>,
 }
@@ -343,26 +344,35 @@ impl Ui {
 
     /// The text a field is currently holding, and the caret.
     pub fn editing(&self, id: &str) -> Option<(&str, usize)> {
-        match &self.editing {
-            Some((key, text, caret)) if key == id => Some((text.as_str(), *caret)),
-            _ => None,
-        }
+        self.line(id).map(|edit| (edit.text.as_str(), edit.caret))
     }
 
     pub fn begin_edit(&mut self, id: &str, text: &str) {
-        self.editing = Some((id.to_string(), text.to_string(), text.chars().count()));
+        self.editing = Some((id.to_string(), line::LineEdit::new(text)));
         self.focus(id);
     }
 
     pub fn edit_mut(&mut self, id: &str) -> Option<(&mut String, &mut usize)> {
+        self.line_mut(id).map(|edit| (&mut edit.text, &mut edit.caret))
+    }
+
+    /// The whole edit — caret, selection and history — for a field that handles more than typing.
+    pub fn line(&self, id: &str) -> Option<&line::LineEdit> {
+        match &self.editing {
+            Some((key, edit)) if key == id => Some(edit),
+            _ => None,
+        }
+    }
+
+    pub fn line_mut(&mut self, id: &str) -> Option<&mut line::LineEdit> {
         match &mut self.editing {
-            Some((key, text, caret)) if key == id => Some((text, caret)),
+            Some((key, edit)) if key == id => Some(edit),
             _ => None,
         }
     }
 
     pub fn end_edit(&mut self) -> Option<String> {
-        self.editing.take().map(|(_, text, _)| text)
+        self.editing.take().map(|(_, edit)| edit.text)
     }
 
     pub fn toast(&mut self, message: impl Into<String>) {

@@ -15,6 +15,7 @@
 //!   the whole row is what the press is about, and lighting only the switch makes the sentence
 //!   beside it look inert.
 
+use super::line::SystemClipboard;
 use super::{Cursor, Frame, Menu};
 use crate::gfx::painter::Rect;
 use crate::gfx::palette as pal;
@@ -1211,6 +1212,9 @@ pub fn shadow_panel(f: &mut Frame, rect: Rect) {
 // ─── Text field ─────────────────────────────────────────────────────────────
 
 /// A single-line text field. Returns the text when it is committed.
+///
+/// It edits like every other text box on Windows — see `super::line` for the keys — and the
+/// caret and the selection are drawn where they are rather than pinned to the end.
 pub fn text_field(
     f: &mut Frame,
     id: &str,
@@ -1222,38 +1226,28 @@ pub fn text_field(
     if hovered {
         f.set_cursor(Cursor::Text);
     }
+    let style = control_style(f.scale, f.rtl);
+    let origin = rect.left + f.px(10.0);
     let focused = f.ui.is_focused(id);
-    if f.input.pressed {
-        if hovered {
-            if !focused {
-                f.ui.begin_edit(id, value);
-            }
-        } else if focused {
-            // Clicking away commits. Discarding instead is the behaviour nobody expects from a
-            // settings field, and it loses work that was visibly typed.
-            let text = f.ui.end_edit();
-            f.ui.blur();
-            return text;
-        }
+    if f.input.pressed && !hovered && focused {
+        // Clicking away commits. Discarding instead is the behaviour nobody expects from a
+        // settings field, and it loses work that was visibly typed.
+        let text = f.ui.end_edit();
+        f.ui.blur();
+        return text;
     }
+    if f.input.pressed && hovered && !focused {
+        f.ui.begin_edit(id, value);
+    }
+    pointer_caret(f, id, hovered, origin, false, &style);
 
     let mut committed = None;
-    if focused {
-        let typed = f.input.typed.clone();
-        let back = f.input.key_pressed(0x08);
+    if f.ui.is_focused(id) {
         let enter = f.input.key_pressed(0x0D);
         let escape = f.input.key_pressed(0x1B);
-        if let Some((text, caret)) = f.ui.edit_mut(id) {
-            for ch in typed.chars().filter(|c| !c.is_control()) {
-                let at = byte_at(text, *caret);
-                text.insert(at, ch);
-                *caret += 1;
-            }
-            if back && *caret > 0 {
-                let at = byte_at(text, *caret - 1);
-                text.remove(at);
-                *caret -= 1;
-            }
+        let input = f.input;
+        if let Some(edit) = f.ui.line_mut(id) {
+            edit.apply(input, &|_| true, None, &mut SystemClipboard);
         }
         if enter {
             committed = f.ui.end_edit();
@@ -1263,6 +1257,7 @@ pub fn text_field(
             f.ui.blur();
         }
     }
+    let focused = f.ui.is_focused(id);
 
     let shown = f
         .ui
@@ -1278,29 +1273,20 @@ pub fn text_field(
         1.0,
     );
     let pad = f.px(10.0);
-    let (text_w, th) = f.p.measure(&shown, &control_style(f.scale, f.rtl));
+    let (_, th) = f.p.measure(if shown.is_empty() { "0" } else { &shown }, &style);
+    let band = (rect.center().1 - th / 2.0, rect.center().1 + th / 2.0);
+    if focused {
+        draw_selection(f, id, &shown, origin, false, band, &style);
+    }
     let display: &str = if shown.is_empty() { placeholder } else { &shown };
     f.p.text(
         display,
-        Rect::new(rect.left + pad, rect.center().1 - th / 2.0, rect.right - pad, rect.bottom),
-        &control_style(f.scale, f.rtl),
+        Rect::new(rect.left + pad, band.0, rect.right - pad, rect.bottom),
+        &style,
         if shown.is_empty() { f.theme.text_3 } else { f.theme.text },
     );
     if focused {
-        // A blinking caret, on the half-second the platform uses. Drawn rather than measured per
-        // character: the caret is always at the end here, because these fields are short and
-        // arrow-key editing inside one is not a thing anybody does to a setting.
-        let on = (std::time::Instant::now().elapsed().as_millis() / 500) % 2 == 0;
-        let _ = on;
-        f.p.fill_rect(
-            Rect::new(
-                rect.left + pad + text_w + f.px(1.0),
-                rect.center().1 - th / 2.0,
-                rect.left + pad + text_w + f.px(2.0),
-                rect.center().1 + th / 2.0,
-            ),
-            f.theme.text,
-        );
+        draw_caret(f, id, &shown, origin, false, band, &style);
         f.want_frame();
     }
     committed
@@ -1312,7 +1298,9 @@ pub fn text_field(
 /// panel as it is typed, so there is nothing to press Enter on and nothing to discard with Escape
 /// but the term itself. `text_field` is the other shape — a value the configuration will be given
 /// once, when the user says so — and the two are kept apart rather than merged behind a flag,
-/// because "commits on blur" and "applies as you type" want opposite things of every key.
+/// because "commits on blur" and "applies as you type" want opposite things of every key. The
+/// editing itself — Ctrl+Backspace, Ctrl+A, the arrows, the clipboard — is the same for both, and
+/// lives in `super::line`.
 ///
 /// `rect` is where the TEXT goes. The caller has already drawn the box, which is what lets the
 /// search field put a magnifier inside the same plate.
@@ -1323,9 +1311,14 @@ pub fn text_field_bare(
     value: &str,
     placeholder: &str,
 ) -> Option<String> {
+    let style = Style::new(Family::Ui, 12.5 * f.scale, 450, Align::Leading).rtl(f.rtl);
+    // Mirrored for a right-to-left language: the run starts at the right edge and grows leftward.
+    let mirrored = f.rtl;
+    let origin = if mirrored { rect.right } else { rect.left };
+    let hovered = f.hovered(rect);
     let focused = f.ui.is_focused(id);
     if f.input.pressed {
-        if f.hovered(rect) {
+        if hovered {
             if !focused {
                 f.ui.begin_edit(id, value);
             }
@@ -1333,26 +1326,15 @@ pub fn text_field_bare(
             f.ui.blur();
         }
     }
+    pointer_caret(f, id, hovered, origin, mirrored, &style);
 
     let mut changed = None;
-    if focused {
-        let typed = f.input.typed.clone();
-        let back = f.input.key_pressed(0x08);
+    if f.ui.is_focused(id) {
         let escape = f.input.key_pressed(0x1B);
-        if let Some((text, caret)) = f.ui.edit_mut(id) {
-            let before = text.clone();
-            for ch in typed.chars().filter(|c| !c.is_control()) {
-                let at = byte_at(text, *caret);
-                text.insert(at, ch);
-                *caret += 1;
-            }
-            if back && *caret > 0 {
-                let at = byte_at(text, *caret - 1);
-                text.remove(at);
-                *caret -= 1;
-            }
-            if *text != before {
-                changed = Some(text.clone());
+        let input = f.input;
+        if let Some(edit) = f.ui.line_mut(id) {
+            if edit.apply(input, &|_| true, None, &mut SystemClipboard).changed {
+                changed = Some(edit.text.clone());
             }
         }
         if escape {
@@ -1364,30 +1346,110 @@ pub fn text_field_bare(
             changed = Some(String::new());
         }
     }
+    let focused = f.ui.is_focused(id);
 
     let shown = f
         .ui
         .editing(id)
         .map(|(text, _)| text.to_string())
         .unwrap_or_else(|| value.to_string());
-    let style = Style::new(Family::Ui, 12.5 * f.scale, 450, Align::Leading).rtl(f.rtl);
-    let (text_w, th) = f.p.measure(&shown, &style);
+    let (_, th) = f.p.measure(if shown.is_empty() { "0" } else { &shown }, &style);
+    let band = (rect.center().1 - th / 2.0, rect.center().1 + th / 2.0);
+    if focused {
+        draw_selection(f, id, &shown, origin, mirrored, band, &style);
+    }
     let display: &str = if shown.is_empty() { placeholder } else { &shown };
     f.p.text(
         display,
-        Rect::new(rect.left, rect.center().1 - th / 2.0, rect.right, rect.bottom),
+        Rect::new(rect.left, band.0, rect.right, rect.bottom),
         &style,
         if shown.is_empty() { f.theme.text_3 } else { f.theme.text },
     );
     if focused {
-        let caret_x = if f.rtl { rect.right - text_w - f.px(2.0) } else { rect.left + text_w + f.px(1.0) };
-        f.p.fill_rect(
-            Rect::new(caret_x, rect.center().1 - th / 2.0, caret_x + f.px(1.0), rect.center().1 + th / 2.0),
-            f.theme.text,
-        );
+        draw_caret(f, id, &shown, origin, mirrored, band, &style);
         f.want_frame();
     }
     changed
+}
+
+/// How far along the run the `chars`th character boundary of `text` falls.
+fn prefix_width(f: &Frame, text: &str, chars: usize, style: &Style) -> f32 {
+    if chars == 0 {
+        return 0.0;
+    }
+    let prefix: String = text.chars().take(chars).collect();
+    if prefix.ends_with(char::is_whitespace) {
+        // DirectWrite's width leaves trailing spaces out, so a caret placed by it would not move
+        // when a space is typed. Measured against a bar instead, and the bar taken back off.
+        let (with, _) = f.p.measure(&format!("{prefix}|"), style);
+        let (bar, _) = f.p.measure("|", style);
+        (with - bar).max(0.0)
+    } else {
+        f.p.measure(&prefix, style).0
+    }
+}
+
+/// The character boundary nearest to `dx` along the run: where a click puts the caret.
+fn boundary_at(f: &Frame, text: &str, dx: f32, style: &Style) -> usize {
+    let count = text.chars().count();
+    (0..=count)
+        .map(|at| (at, (prefix_width(f, text, at, style) - dx).abs()))
+        .fold((0, f32::MAX), |best, next| if next.1 < best.1 { next } else { best })
+        .0
+}
+
+/// A press puts the caret under the pointer; a drag from there, or a Shift+press, selects.
+fn pointer_caret(f: &mut Frame, id: &str, hovered: bool, origin: f32, mirrored: bool, style: &Style) {
+    if !f.ui.is_focused(id) {
+        return;
+    }
+    let pressed = f.input.pressed && hovered;
+    let dragging = f.ui.is_active(id) && f.input.down;
+    if !pressed && !dragging {
+        if f.ui.is_active(id) && f.input.released {
+            f.ui.clear_active();
+        }
+        return;
+    }
+    let Some(text) = f.ui.line(id).map(|edit| edit.text.clone()) else { return };
+    let x = f.input.pointer.0;
+    let dx = if mirrored { origin - x } else { x - origin };
+    let at = boundary_at(f, &text, dx, style);
+    let shift = f.input.shift;
+    if let Some(edit) = f.ui.line_mut(id) {
+        if pressed && !shift {
+            edit.place(at);
+        } else {
+            edit.drag_to(at);
+        }
+    }
+    if pressed {
+        f.ui.set_active(id);
+    }
+}
+
+/// The selected run's highlight, under the text.
+fn draw_selection(f: &mut Frame, id: &str, text: &str, origin: f32, mirrored: bool, band: (f32, f32), style: &Style) {
+    let Some((low, high)) = f.ui.line(id).and_then(|edit| edit.selection()) else { return };
+    let a = prefix_width(f, text, low, style);
+    let b = prefix_width(f, text, high, style);
+    let (left, right) = if mirrored { (origin - b, origin - a) } else { (origin + a, origin + b) };
+    f.p.fill_rect(Rect::new(left, band.0, right, band.1), f.theme.code.selection);
+}
+
+/// The caret, at the caret — hidden while there is a selection, as Windows hides it.
+fn draw_caret(f: &mut Frame, id: &str, text: &str, origin: f32, mirrored: bool, band: (f32, f32), style: &Style) {
+    let (caret, selecting) = f
+        .ui
+        .line(id)
+        .map(|edit| (edit.caret, edit.selection().is_some()))
+        .unwrap_or((text.chars().count(), false));
+    if selecting {
+        return;
+    }
+    let along = prefix_width(f, text, caret, style);
+    let x = if mirrored { origin - along - f.px(2.0) } else { origin + along + f.px(1.0) };
+    f.p.fill_rect(Rect::new(x, band.0, x + f.px(1.0), band.1), f.theme.text);
 }
 
 fn byte_at(text: &str, chars: usize) -> usize {
